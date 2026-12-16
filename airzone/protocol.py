@@ -133,9 +133,13 @@ class Gateway():
         return None
 
     def write_single_register(self, machineid, address, value):
+        logging.debug(
+            f'write register machineId: {machineid} address: {address} value: {value}')
         with self._lock:
-            test = self.client.write_register(address=address, value=value, device_id=machineid)
-            print(test)
+            response = self.client.write_register(
+                address=address, value=value, device_id=machineid)
+        logging.debug('write response: ' + str(response))
+        return response
     
     def __str__(self):
         return str(self.client)

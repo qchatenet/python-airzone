@@ -29,6 +29,11 @@ ZONE_REGISTERS = 32
 DEFAULT_MIN_TEMP = 18.0
 DEFAULT_MAX_TEMP = 30.0
 UNAVAILABLE = 0xFFFF
+MAX_ZONES = 16
+
+
+class EasyZoneError(IOError):
+    """Raised when the gateway does not answer or answers with an error."""
 
 
 class SystemMode(Enum):
@@ -127,8 +132,10 @@ class EasyZoneMachine:
     # exposes read_holding_registers and input registers fail, change this.
     READ_FUNCTION = 'read_input_registers'
 
-    def __init__(self, gateway, machine_id):
+    def __init__(self, gateway, machine_id, read_function=None):
         self._gateway = gateway
+        if read_function:
+            self.READ_FUNCTION = read_function
         self._machineId = machine_id
         self._lock = threading.RLock()   # one Modbus client, several HA threads
         self._machine_state = None
@@ -140,27 +147,45 @@ class EasyZoneMachine:
     def read_registers(self, address, count):
         with self._lock:
             read = getattr(self._gateway, self.READ_FUNCTION)
-            return list(read(self._machineId, address, count))
+            registers = read(self._machineId, address, count)
+        if registers is None or len(registers) < count:
+            raise EasyZoneError(
+                f"No valid answer reading {count} registers at {address} "
+                f"(device {self._machineId})")
+        return list(registers[:count])
 
     def write_register(self, address, value):
+        value = int(value) & 0xFFFF
         with self._lock:
-            return self._gateway.write_single_register(
-                self._machineId, address, value)
+            try:
+                response = self._gateway.write_single_register(
+                    self._machineId, address, value)
+            except Exception as err:   # pymodbus raises ModbusException/OSError
+                raise EasyZoneError(
+                    f"Error writing {value} at {address}: {err}") from err
+        if response is not None and getattr(response, 'isError', lambda: False)():
+            raise EasyZoneError(
+                f"Gateway refused writing {value} at {address}: {response}")
+        return response
 
     def update_register_bits(self, address, low, high, value):
         """Read-modify-write on a fresh value so other bits are preserved."""
         with self._lock:
             current = self.read_registers(address, 1)[0]
             new = _set_bits(current, low, high, value)
-            self.write_register(address, new)
+            if new != current:
+                self.write_register(address, new)
             return new
 
     # -- state
     def _retrieve_machine_state(self):
         self._machine_state = self.read_registers(0, SYSTEM_REGISTERS)
 
-    def update(self):
+    def update(self, zones=False):
+        """Refresh the system registers (and the zones if asked)."""
         self._retrieve_machine_state()
+        if zones:
+            self.update_zones()
 
     @property
     def machine_state(self):
@@ -170,10 +195,13 @@ class EasyZoneMachine:
     def discover_zones(self):
         """Register 9: bit n set -> zone n+1 present (zones 1-16)."""
         mask = self._machine_state[9]
+        if mask == UNAVAILABLE:
+            mask = 0
         self._zones = {
-            i + 1: EasyZoneZone(self, i + 1)
-            for i in range(16) if _bit(mask, i)
+            i + 1: self._zones.get(i + 1) or EasyZoneZone(self, i + 1)
+            for i in range(MAX_ZONES) if _bit(mask, i)
         }
+        _LOGGER.debug("EasyZone zones found: %s", list(self._zones))
 
     def update_zones(self):
         for zone in self._zones.values():
@@ -181,7 +209,10 @@ class EasyZoneMachine:
 
     @property
     def zones(self):
-        return self._zones.values()
+        return list(self._zones.values())
+
+    def get_zone(self, zone_id):
+        return self._zones.get(zone_id)
 
     # -- operation mode
     @property
@@ -209,11 +240,13 @@ class EasyZoneMachine:
 
     @property
     def fan_speed(self):
-        return FanSpeed(_bits(self._machine_state[0], 9, 10))
+        return FanSpeed(_bits((self._machine_state or [0])[0], 9, 10))
 
     # -- clock (read only unless set_clock is called explicitly)
     @property
     def clock(self):
+        if not self._machine_state:
+            return None
         raw = self._machine_state[4]
         return {
             'day': _bits(raw, 0, 2),        # 1 = Monday ... 7 = Sunday
@@ -222,12 +255,14 @@ class EasyZoneMachine:
             'auto_dst': bool(_bit(raw, 15)),
         }
 
-    def set_clock(self):
-        now = datetime.datetime.now()
-        current = self.read_registers(4, 1)[0]
-        value = (now.isoweekday() & 0x7) | (now.hour << 3) | (now.minute << 8)
-        value |= current & 0x8000
-        self.write_register(4, value)
+    def set_clock(self, now=None):
+        now = now or datetime.datetime.now()
+        with self._lock:
+            current = self.read_registers(4, 1)[0]
+            value = ((now.isoweekday() & 0x7) | (now.hour << 3)
+                     | (now.minute << 8))
+            value |= current & 0x8000
+            self.write_register(4, value)
 
     @property
     def unique_id(self):
