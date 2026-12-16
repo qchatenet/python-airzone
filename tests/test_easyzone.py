@@ -1,5 +1,7 @@
 """EasyZone tests against an in-memory Modbus register map."""
 import datetime
+import os
+import re
 
 import pytest  # type: ignore
 
@@ -163,3 +165,55 @@ def test_update_with_zones(machine, gateway):
     gateway.registers[8 * 256 + 3] = 225
     machine.update(zones=True)
     assert machine.get_zone(8).signal_temperature_value == 22.5
+
+
+# ------------------------------------------------- real installation dump
+
+DUMP = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                    "data", "easyzone_dump.txt")
+
+
+class DumpGateway(FakeGateway):
+    """Register map loaded from `airzone_cli.py --state dump` output."""
+
+    def __init__(self, path=DUMP):
+        self.registers, self.writes, self.fail_reads = {}, [], False
+        base = 0
+        with open(path) as dump:
+            for line in dump:
+                match = re.match(r"\s*(\d+):\s+(\d+)", line)
+                if match:
+                    self.registers[base + int(match[1])] = int(match[2])
+                elif line.startswith("Zone"):
+                    base = int(re.search(r"base (\d+)", line)[1])
+
+
+def test_real_installation_dump():
+    machine = EasyZoneMachine(DumpGateway(), 1)
+    assert machine.operation_mode is SystemMode.HEATING_ALT
+    assert machine.fan_speed is FanSpeed.AUTOMATIC
+    assert machine.clock == {"day": 3, "hour": 13, "minute": 41,
+                             "auto_dst": False}
+    expected = {
+        # id: (name, set point, temperature, humidity, air demand)
+        1: ("Salon", 19.0, 19.3, 49, True),
+        3: ("CH 3", 19.0, 19.5, 51, False),
+        4: ("CH parents", 19.0, 18.9, 52, True),
+        5: ("CH Lucien", 18.5, 19.4, 52, False),
+        6: ("CH Jeanne", 18.0, 17.8, 55, False),
+        8: ("Cuisine", 19.0, 20.5, 50, False),
+    }
+    assert {z._zone_id for z in machine.zones} == set(expected)
+    for zone in machine.zones:
+        name, set_point, temp, hum, demand = expected[zone._zone_id]
+        assert zone.name == name
+        assert zone.is_on
+        assert zone.zone_mode is ZoneMode.HEATING
+        assert zone.fan_speed is FanSpeed.AUTOMATIC
+        assert (zone.min_temp, zone.max_temp) == (18.0, 30.0)
+        assert zone.signal_temperature_value == set_point
+        assert zone.current_temperature == temp
+        assert zone.local_temperature == temp
+        assert zone.humidity == hum
+        assert zone.is_air_demand is demand
+        assert not zone.is_radiant_demand
