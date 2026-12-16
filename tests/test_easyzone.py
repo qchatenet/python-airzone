@@ -217,3 +217,13 @@ def test_real_installation_dump():
         assert zone.humidity == hum
         assert zone.is_air_demand is demand
         assert not zone.is_radiant_demand
+
+
+def test_machine_fan_speed_keeps_mode(machine, gateway):
+    assert machine.fan_speed is FanSpeed.AUTOMATIC
+    machine.set_fan_speed("SPEED_2")
+    assert gateway.registers[0] == 0x0102 | (2 << 9)
+    assert machine.fan_speed is FanSpeed.SPEED_2
+    assert machine.operation_mode is SystemMode.HEATING_ALT
+    machine.fan_speed = FanSpeed.AUTOMATIC
+    assert gateway.registers[0] == 0x0102

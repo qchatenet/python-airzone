@@ -242,6 +242,17 @@ class EasyZoneMachine:
     def fan_speed(self):
         return FanSpeed(_bits((self._machine_state or [0])[0], 9, 10))
 
+    @fan_speed.setter
+    def fan_speed(self, speed):
+        """System register 0, bits 9-10 (the operation mode bits are kept)."""
+        if isinstance(speed, str):
+            speed = FanSpeed[speed]
+        self.update_register_bits(0, 9, 10, int(speed))
+        self._retrieve_machine_state()
+
+    def set_fan_speed(self, speed):
+        self.fan_speed = speed
+
     # -- clock (read only unless set_clock is called explicitly)
     @property
     def clock(self):
