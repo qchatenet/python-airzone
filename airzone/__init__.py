@@ -22,13 +22,13 @@ def airzone_factory(address, port, machineId, system="innobus", **kwargs):
         elif system == "easyzone":
             from airzone.easyzone import EasyZoneMachine
 
-            m = EasyZoneMachine(gateway, machine_id)
+            m = EasyZoneMachine(gat, machineId)
         elif system == "aido":
             from airzone.aido import Aido
 
             m = Aido(gat, machineId, **kwargs)
         else:
-            raise ValueError(f"Système Airzone non pris en charge : {system}")
+            raise ValueError(f"Unsupported Airzone system: {system}")
 
     return m
 
